@@ -13,7 +13,7 @@ import {
   zeroAddress,
 } from "viem";
 import { readContract, writeContract } from "viem/actions";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 
 import type { Erc4626SupplyActionParameters, VaultAction } from "@/actions/types";
 
@@ -498,31 +498,41 @@ export async function runSlippageTest(
 
   await client.setBalance({ address: RANDOM_ADDRESS, value: parseEther("10") });
 
-  return runErc4626SupplyTest({
-    client,
-    initialState: {
-      walletUnderlyingAssetBalance: parseUnits("100000", 6),
-    },
-    inputs: {
-      vaultAddress: "0xBEEF01735c132Ada46AA9aA4c54623cAA92A64CB",
-      supplyAmount: parseUnits("10000", 6),
-      allowNativeAssetWrapping: false,
-    },
-    beforeExecutionCb: async () => {
-      // Supply to a market on behalf of vault to manipulate (increasing) the share price (totalAssets / totalShares)
-      // Note that vaults totalAssets is the sum over it's assets in each of the allocating markets
-      // So, one way to manipulate the share price is a large "donation" to a market on behalf of the vault
-      await seedMarketLiquidity(
-        client,
-        "0x64d65c9a2d91c36d56fbc42d69e979335320169b3df63bf92789e2c8883fcc64",
-        donationAmount,
-        vaultAddress,
-      );
-    },
-    supplyActionFn,
-    expectedApprovalTargets,
-    expectedZeroBalanceAddresses,
-  });
+  // The SDK sets the deadline from the real clock (now + 2h) and projects the vault's interest up to it
+  // to compute maxSharePrice. The fork is frozen at its block, so as real time moves past the block the
+  // projected interest outgrows the donation below and the deposit no longer reverts. Pin Date to the
+  // fork's latest block so the projection only covers the deadline window.
+  const { timestamp } = await client.getBlock();
+  vi.useFakeTimers({ toFake: ["Date"], now: Number(timestamp) * 1000 });
+  try {
+    return await runErc4626SupplyTest({
+      client,
+      initialState: {
+        walletUnderlyingAssetBalance: parseUnits("100000", 6),
+      },
+      inputs: {
+        vaultAddress: "0xBEEF01735c132Ada46AA9aA4c54623cAA92A64CB",
+        supplyAmount: parseUnits("10000", 6),
+        allowNativeAssetWrapping: false,
+      },
+      beforeExecutionCb: async () => {
+        // Supply to a market on behalf of vault to manipulate (increasing) the share price (totalAssets / totalShares)
+        // Note that vaults totalAssets is the sum over it's assets in each of the allocating markets
+        // So, one way to manipulate the share price is a large "donation" to a market on behalf of the vault
+        await seedMarketLiquidity(
+          client,
+          "0x64d65c9a2d91c36d56fbc42d69e979335320169b3df63bf92789e2c8883fcc64",
+          donationAmount,
+          vaultAddress,
+        );
+      },
+      supplyActionFn,
+      expectedApprovalTargets,
+      expectedZeroBalanceAddresses,
+    });
+  } finally {
+    vi.useRealTimers();
+  }
 }
 
 // Test that tokens requiring approval revocation (like USDT) properly revoke before re-approving
