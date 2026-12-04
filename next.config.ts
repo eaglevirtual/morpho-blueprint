@@ -4,8 +4,7 @@ const cspHeader = `
     default-src 'self';
     script-src 'self'
          ${process.env.NODE_ENV === "production" ? "" : "'unsafe-eval'"}
-        'unsafe-inline'
-        https://plausible.paperclip.xyz;
+        'unsafe-inline';
     style-src 'self' 'unsafe-inline' https://fonts.googleapis.com;
     img-src * 'self' data: blob:
         https://walletconnect.org
@@ -47,8 +46,7 @@ const cspHeader = `
         https://*.quiknode.pro
         https://*.drpc.org
         https://rpc.api.lisk.com
-        https://api.paraswap.io
-        https://plausible.paperclip.xyz;
+        https://api.paraswap.io;
     frame-src 'self' 
         https://verify.walletconnect.com 
         https://verify.walletconnect.org 

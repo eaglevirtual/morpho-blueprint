@@ -1,4 +1,4 @@
-import { Inter } from "next/font/google";
+import localFont from "next/font/local";
 import { getAddress, parseUnits } from "viem";
 import { arbitrum, base, mainnet, polygon, unichain, worldchain } from "viem/chains";
 import { eventCb } from "./callbacks";
@@ -27,10 +27,10 @@ export const SUPPORTED_CHAIN_IDS = [
 // These are used for sorting on the earn page, and a badge on the vault page
 export const VAULT_TAG_OPTIONS = [] as const;
 
-const inter = Inter({
+const inter = localFont({
+  src: "./fonts/inter-latin-wght.woff2",
   variable: "--font-main",
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
+  weight: "100 900",
 });
 
 export const APP_CONFIG: AppConfig = {
