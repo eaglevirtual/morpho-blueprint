@@ -85,6 +85,14 @@ export interface MarketV1Adapter extends VaultV2AllocationBase {
 
 export type VaultV2Allocation = Erc4626VaultAdapter | MarketV1Adapter;
 
+/** One market a summary's market adapter holds, with what the exposure tooltip reads. */
+export interface VaultV2CollateralMarketCap {
+  allocation: { usd: number | null };
+  /** This market's share of the vault's total assets, in [0, 1]. */
+  vaultSupplyShare: number;
+  market: { collateralAsset: { icon: string | null; name: string; symbol: string } | null };
+}
+
 /** Summary-only counterparts, carrying just what the exposure tooltip reads. */
 export type VaultV2CollateralAllocation =
   | {
@@ -98,7 +106,7 @@ export type VaultV2CollateralAllocation =
     }
   | {
       __typename: "MarketV1Adapter";
-      adapterCap: { allocation: { formatted: string } } | null;
+      marketCaps: VaultV2CollateralMarketCap[];
     };
 
 /* -------------------------------------------------------------------------------------------- */

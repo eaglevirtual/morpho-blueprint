@@ -16,10 +16,13 @@ import type {
   VaultCollateralAllocation,
   VaultHistoricalEntry,
   VaultMarketAllocation,
+  VaultV2CollateralAllocation,
+  VaultV2CollateralMarketCap,
 } from "@/modules/vault/vault.types";
 import type { BigIntish } from "@/morpho-types";
 import type { VaultV1Details } from "./getVaultV1Details";
-import type { VaultV2Details } from "./getVaultV2Details";
+import { marketCapAssets, type RestVaultV2Allocations, type VaultV2Details } from "./getVaultV2Details";
+import { matchRestVaultV2Adapter } from "./matchVaultV2Adapter";
 
 /**
  * The shape an adapter produces, before `normalizeVault` applies the vault config: `isHidden` is
@@ -202,11 +205,60 @@ export function toMorphoVaultV1Details(
 /* -------------------------------------------------------------------------------------------- */
 
 /**
- * The exposure tooltip only expands MetaMorpho adapters, which REST summaries do not read, so
- * `allocations` is empty.
+ * The earn-table exposure of a vault V2: each market adapter with the markets it holds, at the
+ * accrued amounts the vault page's breakdown shows, priced at the vault asset's price. Each share is
+ * taken of `totalRaw` in the asset itself, so it holds without a price. A market missing from
+ * `collateralByMarket` (REST could not describe it) is left out. Vault adapters are not expanded:
+ * the summary reads no underlying vault.
  */
-export function toRestVaultV2Summary(source: RestVaultSummarySource): Adapted<MorphoVaultV2Summary> {
-  return { __typename: "MorphoVaultV2", ...toRestVaultSummaryBase(source), allocations: [] };
+export function toRestVaultV2CollateralAllocations(
+  adapters: RestVaultV2Allocations["data"]["allocations"],
+  collateralByMarket: ReadonlyMap<string, TokenInfo | null>,
+  decimals: number,
+  priceUsd: number | null,
+  totalRaw: BigIntish,
+): VaultV2CollateralAllocation[] {
+  const total = descale(totalRaw, decimals);
+  return adapters.flatMap((adapter) =>
+    matchRestVaultV2Adapter<VaultV2CollateralAllocation[]>(adapter, {
+      marketV1: () => [
+        {
+          __typename: "MarketV1Adapter",
+          marketCaps: adapter.caps.flatMap((cap): VaultV2CollateralMarketCap[] => {
+            if (cap.cap_type !== "market_v1") return [];
+            const assets = marketCapAssets(cap);
+            const key = cap.market_id.toLowerCase();
+            if (toBigInt(assets) === 0n || !collateralByMarket.has(key)) return [];
+            const collateral = collateralByMarket.get(key) ?? null;
+            return [
+              {
+                allocation: { usd: usdOf(assets, decimals, priceUsd) },
+                vaultSupplyShare: total > 0 ? descale(assets, decimals) / total : 0,
+                market: {
+                  collateralAsset: collateral && {
+                    icon: collateral.icon,
+                    name: collateral.name,
+                    symbol: collateral.symbol,
+                  },
+                },
+              },
+            ];
+          }),
+        },
+      ],
+      vaultV1: () => [],
+      vaultV2: () => [],
+      unknown: () => [],
+    }),
+  );
+}
+
+/** `allocations` carries the earn table's exposure; the vault page header passes none. */
+export function toRestVaultV2Summary(
+  source: RestVaultSummarySource,
+  allocations: VaultV2CollateralAllocation[] = [],
+): Adapted<MorphoVaultV2Summary> {
+  return { __typename: "MorphoVaultV2", ...toRestVaultSummaryBase(source), allocations };
 }
 
 /**

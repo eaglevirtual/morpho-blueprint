@@ -51,7 +51,7 @@ type RestCap =
   // Other scopes (collateral, unknown) do not belong to one adapter row.
   | { cap_type: "collateral" | "unknown" };
 
-interface RestVaultV2Allocations {
+export interface RestVaultV2Allocations {
   data: {
     allocations: {
       adapter_address: Address;
@@ -100,7 +100,7 @@ function toAnnualManagementFee(perSecondWad: string | null): { formatted: string
 // The cap amount REST accrues to now, falling back to the one stored at the last (de)allocation.
 // REST serves an expected 0 when its accrual state predates the position; the stored amount is then
 // the better estimate.
-const marketCapAssets = (cap: MarketCapRow) =>
+export const marketCapAssets = (cap: MarketCapRow) =>
   cap.expected_supply_assets == null ||
   (toBigInt(cap.expected_supply_assets) === 0n && toBigInt(cap.allocated_assets) > 0n)
     ? cap.allocated_assets

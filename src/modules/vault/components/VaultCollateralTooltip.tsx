@@ -32,7 +32,11 @@ export function VaultCollateralTooltip({ vaultSummary }: VaultCollateralTooltipP
                 <span className="body-medium-plus max-w-[100px] truncate">{collateral.symbol}</span>
               </div>
               <div className="flex items-center gap-2">
-                <span className="body-medium-plus">{formatNumber(collateral.supplyUsd, { currency: "USD" })}</span>
+                {collateral.supplyUsd === null ? (
+                  <span className="body-medium-plus text-muted-foreground">-</span>
+                ) : (
+                  <span className="body-medium-plus">{formatNumber(collateral.supplyUsd, { currency: "USD" })}</span>
+                )}
                 <PercentRing percent={collateral.vaultSupplyShare} />
               </div>
             </div>

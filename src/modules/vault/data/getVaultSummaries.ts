@@ -24,9 +24,11 @@ import {
   type RestVaultV1Allocation,
   toRestVaultCollateralAllocations,
   toRestVaultV1Summary,
+  toRestVaultV2CollateralAllocations,
   toRestVaultV2Summary,
   withdrawQueueAllocations,
 } from "./adapters";
+import type { RestVaultV2Allocations } from "./getVaultV2Details";
 
 // Both protocols' summaries come from Core REST, one set of reads per vault; the REST client caps
 // the calls in flight.
@@ -157,13 +159,55 @@ async function getVaultDescriptions(
 }
 
 /**
+ * What the earn-table exposure tooltip reads for each vault V2, in input order: its adapter
+ * allocations, and the collateral token of every market they hold, from one market-params read per
+ * chain. It runs beside the summary reads rather than after them. A failed read leaves that vault's
+ * tooltip, or the chain's, empty rather than failing the page.
+ */
+async function getVaultV2Exposure(vaults: readonly { chainId: number; address: string }[]) {
+  const collateralTokenOf = once(getTokenInfo);
+  const allocations = await Promise.all(
+    vaults.map(async ({ chainId, address }) => {
+      const { data } = await tryCatch(
+        fetchMorphoRestResource<RestVaultV2Allocations>(
+          `/v0/vaults-v2/${restSelector(chainId, address)}/allocations`,
+          undefined,
+          { quiet: true },
+        ),
+      );
+      return data?.data.allocations ?? [];
+    }),
+  );
+
+  const marketIdsByChain = new Map<number, Hex[]>();
+  for (const [i, { chainId }] of vaults.entries()) {
+    const ids = marketIdsByChain.get(chainId) ?? [];
+    for (const adapter of allocations[i] ?? []) {
+      for (const cap of adapter.caps) if (cap.cap_type === "market_v1") ids.push(cap.market_id);
+    }
+    marketIdsByChain.set(chainId, ids);
+  }
+  const collateralsByChain = new Map<number, Map<string, TokenInfo | null>>();
+  await Promise.all(
+    Array.from(marketIdsByChain.entries()).map(async ([chainId, ids]) => {
+      const { data, error } = await tryCatch(getMarketCollaterals(chainId, ids, collateralTokenOf));
+      if (error) console.warn(`Vault V2 exposure unavailable on chain ${chainId}: ${error.message}`);
+      collateralsByChain.set(chainId, data ?? new Map());
+    }),
+  );
+  return { allocations, collateralsByChain };
+}
+
+/**
  * The adapted (not yet normalized) vault V2 summaries, in input order, without the vaults REST does
  * not know. `rewardIndexes` lets a caller share its Merkl reads; a chain missing from it is read here.
- * Every vault is read at once: the REST client caps the calls in flight.
+ * Every vault is read at once: the REST client caps the calls in flight. With `withCollateral`, each
+ * also carries the market adapter allocations the earn-table exposure tooltip reads.
  */
 async function getVaultV2Summaries(
   vaults: readonly { chainId: number; address: string }[],
-  rewardIndexes = new Map<number, Promise<MerklRewardIndex>>(),
+  rewardIndexes: Map<number, Promise<MerklRewardIndex>>,
+  { withCollateral }: { withCollateral: boolean },
 ): Promise<VaultV2SummaryRead[]> {
   const tokenOf = once(getTokenMetadata);
   const priceOf = once(getTokenPriceUsd);
@@ -212,12 +256,13 @@ async function getVaultV2Summaries(
     };
   };
 
-  const [descriptions, reads] = await Promise.all([
+  const [descriptions, reads, exposure] = await Promise.all([
     getVaultDescriptions("vaults-v2", vaults),
     Promise.all(vaults.map(readVault)),
+    withCollateral ? getVaultV2Exposure(vaults) : null,
   ]);
 
-  return reads.flatMap((read): VaultV2SummaryRead[] => {
+  return reads.flatMap((read, i): VaultV2SummaryRead[] => {
     if (!read) return [];
     const { decimals, state, curatorId, ...source } = read;
     // Formatting with a guessed scale would misstate every amount by orders of magnitude.
@@ -226,7 +271,21 @@ async function getVaultV2Summaries(
       return [];
     }
     const description = descriptions.get(vaultKey(read.chainId, read.root.address)) ?? null;
-    return [{ summary: toRestVaultV2Summary({ ...source, decimals, description }), root: read.root, state, curatorId }];
+    const collateralAllocations = toRestVaultV2CollateralAllocations(
+      exposure?.allocations[i] ?? [],
+      exposure?.collateralsByChain.get(read.chainId) ?? new Map(),
+      decimals,
+      read.priceUsd,
+      state.total_assets,
+    );
+    return [
+      {
+        summary: toRestVaultV2Summary({ ...source, decimals, description }, collateralAllocations),
+        root: read.root,
+        state,
+        curatorId,
+      },
+    ];
   });
 }
 
@@ -254,8 +313,13 @@ async function getMarketCollaterals(
     roots.flat().map(async (root) => {
       if (root.chain_id !== chainId) return;
       const collateral = getAddress(root.collateral_token);
-      const token = collateral === zeroAddress ? null : await tokenOf(chainId, collateral);
-      if (collateral === zeroAddress || token) collaterals.set(root.market_id.toLowerCase(), token);
+      if (collateral === zeroAddress) {
+        collaterals.set(root.market_id.toLowerCase(), null);
+        return;
+      }
+      // A token REST fails to describe leaves only its own markets out, not every vault's on the chain.
+      const { data: token } = await tryCatch(tokenOf(chainId, collateral));
+      if (token) collaterals.set(root.market_id.toLowerCase(), token);
     }),
   );
   return collaterals;
@@ -406,7 +470,7 @@ export async function getVaultV2Summary(
   rewardIndex: Promise<MerklRewardIndex>,
 ): Promise<VaultV2SummaryRead | null> {
   const [summary] = await withCuratorsAum(
-    await getVaultV2Summaries([{ chainId, address }], new Map([[chainId, rewardIndex]])),
+    await getVaultV2Summaries([{ chainId, address }], new Map([[chainId, rewardIndex]]), { withCollateral: false }),
   );
   return summary ?? null;
 }
@@ -424,6 +488,7 @@ export const getVaultSummaries = cache(async (): Promise<VaultSummary[]> => {
     getVaultV2Summaries(
       configuredVaults.filter((vault) => vault.protocol === Erc4626VaultProtocol.MorphoV2),
       rewardIndexes,
+      { withCollateral: true },
     ),
     getVaultV1Summaries(
       configuredVaults.filter((vault) => vault.protocol === Erc4626VaultProtocol.MorphoV1),
