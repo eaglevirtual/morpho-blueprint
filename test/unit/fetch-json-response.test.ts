@@ -65,4 +65,41 @@ describe("fetchJsonResponse failure logging", () => {
       expect.objectContaining({ url: "[redacted:MAINNET_RPC_URL_1]" }),
     );
   });
+
+  it("keeps a non-JSON 2xx body, which can echo a path key, out of the logged parse error and the event", async () => {
+    const pathKey = "aBcDeFgHiJkLmNoPqRsTuVwXyZ012345";
+    const rpcUrl = `https://rpc.example.test/v2/${pathKey}?network=mainnet`;
+    vi.stubEnv("MAINNET_RPC_URL_1", rpcUrl);
+    // The native parse error quotes only the start of the body: a cut-off key no redactor matches
+    vi.stubGlobal("fetch", async () => new Response(`/v2/${pathKey}`, { status: 200 }));
+
+    try {
+      await expect(fetchJsonResponse(rpcUrl, { retryOptionOverrides: "disabled" })).rejects.toThrow("Fetch failed");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    const logged = String(vi.mocked(console.error).mock.calls[0]?.[0]);
+    const reported = JSON.stringify(vi.mocked(trackEvent).mock.calls[0]?.[1]);
+    expect(logged).toContain("not valid JSON");
+    expect(logged).not.toContain(pathKey.slice(0, 4));
+    expect(reported).not.toContain(pathKey.slice(0, 4));
+  });
+
+  it("passes a failed body read through unchanged rather than calling it invalid JSON", async () => {
+    const body = new ReadableStream({
+      start(controller) {
+        controller.error(new Error("Body read aborted"));
+      },
+    });
+    vi.stubGlobal("fetch", async () => new Response(body, { status: 200 }));
+
+    await expect(
+      fetchJsonResponse("https://api.merkl.xyz/v4/opportunities", { retryOptionOverrides: "disabled" }),
+    ).rejects.toThrow("Fetch failed");
+
+    const logged = String(vi.mocked(console.error).mock.calls[0]?.[0]);
+    expect(logged).toContain("Body read aborted");
+    expect(logged).not.toContain("not valid JSON");
+  });
 });

@@ -55,7 +55,15 @@ export async function fetchJsonResponse<T>(url: string | URL, options?: FetchJso
       throw new Error(`HTTP ${response.status}: ${response.statusText} - ${url}`);
     }
 
-    return response.json();
+    // The native parse error quotes the start of the body. An upstream can echo the request path
+    // there, and for a path-keyed RPC URL that is a cut-off piece of the key, which no redactor can
+    // match, so the error carries no body text. Other failures (an aborted body read) pass through.
+    return response.json().catch((error: unknown) => {
+      if (error instanceof SyntaxError) {
+        throw new Error(`HTTP ${response.status}: response is not valid JSON - ${url}`);
+      }
+      throw error;
+    });
   }
 
   try {

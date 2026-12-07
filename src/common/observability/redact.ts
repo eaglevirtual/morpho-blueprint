@@ -7,8 +7,11 @@
 // and stack. Without this, every RPC blip would ship the key to log storage.
 
 const REDACTED = "[redacted]";
-// URL query values are rewritten through `URLSearchParams`, which would percent-encode brackets.
+// Query values stay URL-safe: no brackets, which would need percent-encoding.
 const REDACTED_QUERY_VALUE = "redacted";
+// Keeps the leading slash, so a URL whose path was replaced still parses and its query parameters
+// are still scrubbed below.
+const REDACTED_PATH = "/[redacted]";
 
 // Short values are not credentials, and redacting them would blank out unrelated substrings
 // (an env var set to "1" would rewrite every "1" in the payload).
@@ -30,6 +33,8 @@ const RPC_URL_ENV_VAR_PATTERN = /RPC_URL/i;
 const SECRET_QUERY_PARAM_PATTERN = /key|token|secret|auth|password|passwd|pwd/i;
 
 const URL_PATTERN = /https?:\/\/[^\s"'<>()]+/gi;
+// Characters that end a URL's authority, or the URL itself.
+const AUTHORITY_END = new Set(["/", "\\", "?", "#", " ", "\t", "\n", "\r", '"', "'", "<", ">", "(", ")"]);
 
 // Deep structures are bounded rather than trusted: a serialized error can carry a `cause` chain.
 const MAX_REDACT_DEPTH = 6;
@@ -51,6 +56,31 @@ function credentialTail(value: string): string | undefined {
   return tail.length >= MIN_SECRET_LENGTH ? tail : undefined;
 }
 
+/**
+ * Regex sources for a configured path as it may appear in text: as configured, percent-decoded, and
+ * without a trailing slash. Hex digits in a `%xx` escape match in either case.
+ */
+function pathSources(pathname: string): string[] {
+  let decoded = pathname;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    // A malformed escape has no decoded form.
+  }
+  const forms = new Set([pathname, decoded].flatMap((path) => [path, path.replace(/\/+$/, "")]));
+  return [...forms]
+    .filter((path) => path.length >= MIN_SECRET_LENGTH)
+    .map((path) =>
+      path
+        .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+        .replace(/%([0-9a-f])([0-9a-f])/gi, (_, high: string, low: string) => `%${hexDigit(high)}${hexDigit(low)}`),
+    );
+}
+
+function hexDigit(digit: string): string {
+  return /[0-9]/.test(digit) ? digit : `[${digit.toLowerCase()}${digit.toUpperCase()}]`;
+}
+
 interface Secret {
   value: string;
   replacement: string;
@@ -62,14 +92,15 @@ interface Secret {
  * Recomputed per call rather than memoized: this only runs on failure paths, and `process.env` is
  * mutated by tests and by `dotenv` loading after module evaluation.
  */
-function collectEnvSecrets(): Secret[] {
+function collectEnvSecrets(): { secrets: Secret[]; paths: RegExp | undefined } {
   const secrets: Secret[] = [];
+  const paths: string[] = [];
 
   // This module is reachable from isomorphic code (`fetch.ts`), and the browser has no real
   // environment to read. There are no secrets to strip there — the bundle only ever carries
   // `NEXT_PUBLIC_*` values, which are excluded below anyway.
   if (typeof process === "undefined" || !process.env) {
-    return secrets;
+    return { secrets, paths: undefined };
   }
 
   const push = (value: string | undefined, replacement: string) => {
@@ -108,6 +139,13 @@ function collectEnvSecrets(): Secret[] {
       // The origin-preserving form, for the common path-embedded key. Shorter than the full URL,
       // so the sort below tries it second and only when the full URL did not match.
       push(credentialTail(value), REDACTED);
+
+      // The path on its own, for a URL that also carries a query: text that repeats only the path
+      // matches neither form above. Applied after every literal, so a URL without a query, whose
+      // tail is its path, keeps the tail's replacement.
+      if (url) {
+        paths.push(...pathSources(url.pathname));
+      }
       continue;
     }
 
@@ -120,30 +158,92 @@ function collectEnvSecrets(): Secret[] {
   }
 
   // Longest first, so a secret that contains a shorter one is replaced whole rather than in pieces.
-  return secrets.sort((a, b) => b.value.length - a.value.length);
+  secrets.sort((a, b) => b.value.length - a.value.length);
+  // Same for paths: one alternation, which takes the first alternative that matches at a position.
+  // A source's length tracks the length of the path it matches.
+  paths.sort((a, b) => b.length - a.length);
+  return { secrets, paths: paths.length > 0 ? new RegExp(paths.join("|"), "g") : undefined };
+}
+
+/**
+ * The ranges of text holding a URL's host, each from the slashes after `://` to the end of the
+ * authority. Found with a linear scan rather than a scheme regex, which backtracks quadratically on
+ * long runs of letters.
+ */
+function authorityRanges(text: string): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
+  let index = text.indexOf("://");
+  while (index !== -1) {
+    const start = index + 1;
+    let end = index + 3;
+    // WHATWG skips extra slashes before the host (`https:////host`).
+    while (end < text.length && (text[end] === "/" || text[end] === "\\")) {
+      end++;
+    }
+    while (end < text.length && !AUTHORITY_END.has(text[end] ?? "")) {
+      end++;
+    }
+    ranges.push([start, end]);
+    index = text.indexOf("://", end);
+  }
+  return ranges;
+}
+
+/**
+ * Redact configured paths, except a match that starts in a URL's host. A path can also occur there
+ * (`/mainnet` in `https://mainnet.rpc.example/mainnet`), and rewriting it would leave a URL that no
+ * longer parses. The replacement keeps its leading slash, so the URL around it still parses.
+ */
+function redactPaths(text: string, paths: RegExp | undefined): string {
+  if (!paths) {
+    return text;
+  }
+  const ranges = authorityRanges(text);
+  // Matches arrive in order, so one cursor walks the ranges alongside them.
+  let next = 0;
+  return text.replace(paths, (match, offset: number) => {
+    while (next < ranges.length && (ranges[next]?.[1] ?? 0) <= offset) {
+      next++;
+    }
+    const range = ranges[next];
+    return range && offset >= range[0] ? match : REDACTED_PATH;
+  });
 }
 
 function redactSecretQueryParams(text: string): string {
   return text.replace(URL_PATTERN, (match) => {
-    let url: URL;
-    try {
-      url = new URL(match);
-    } catch {
+    const queryStart = match.indexOf("?");
+    const hashStart = match.indexOf("#");
+    if (queryStart === -1 || (hashStart !== -1 && hashStart < queryStart)) {
       return match;
     }
+    const queryEnd = hashStart === -1 ? match.length : hashStart;
 
+    // Fields are rewritten in place rather than through `URLSearchParams`, which re-encodes every
+    // field: an untouched value (`upstream=/v2/<key>`) would come out as `%2Fv2%2F<key>`, which the
+    // path pass no longer matches, and rewriting untouched URLs makes them harder to correlate.
     let changed = false;
-    for (const name of [...url.searchParams.keys()]) {
-      if (SECRET_QUERY_PARAM_PATTERN.test(name)) {
-        url.searchParams.set(name, REDACTED_QUERY_VALUE);
+    const fields = match
+      .slice(queryStart + 1, queryEnd)
+      .split("&")
+      .map((field) => {
+        const separator = field.indexOf("=");
+        const name = separator === -1 ? field : field.slice(0, separator);
+        if (!SECRET_QUERY_PARAM_PATTERN.test(decodeQueryName(name))) {
+          return field;
+        }
         changed = true;
-      }
-    }
+        return `${name}=${REDACTED_QUERY_VALUE}`;
+      });
 
-    // Only rebuild when something was actually redacted: `URL.toString()` normalizes (trailing
-    // slashes, escaping), and rewriting untouched URLs would make them harder to correlate.
-    return changed ? url.toString() : match;
+    return changed ? `${match.slice(0, queryStart + 1)}${fields.join("&")}${match.slice(queryEnd)}` : match;
   });
+}
+
+// Decoded the way URL parsing decodes it, which keeps a malformed escape as text instead of
+// throwing, so `%74oken%ZZ` still reads as a token field.
+function decodeQueryName(name: string): string {
+  return new URLSearchParams(name).keys().next().value ?? name;
 }
 
 export type Redactor = (text: string) => string;
@@ -156,14 +256,16 @@ export type Redactor = (text: string) => string;
  * server action has an attacker-controlled number of entries.
  */
 export function createRedactor(): Redactor {
-  const secrets = collectEnvSecrets();
+  const { secrets, paths } = collectEnvSecrets();
 
   return (text: string) => {
     let redacted = text;
     for (const { value, replacement } of secrets) {
       redacted = redacted.split(value).join(replacement);
     }
-    return redactSecretQueryParams(redacted);
+    // Query credentials are scrubbed on both sides of the path pass: a decoded path can contain the
+    // `?` that starts a query, and replacing it would hide that query from the scrubber.
+    return redactSecretQueryParams(redactPaths(redactSecretQueryParams(redacted), paths));
   };
 }
 
