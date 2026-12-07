@@ -1,7 +1,5 @@
-import { MathLib } from "@morpho-org/blue-sdk";
 import { morphoViemExtension } from "@morpho-org/morpho-sdk";
-import { encodeFunctionData, isAddressEqual, maxUint256 } from "viem";
-import { wrappedNativeAssetAbi } from "@/actions/abis/wrappedNativeAssetAbi";
+import { isAddressEqual, maxUint256 } from "viem";
 import { getChainAddressesRequired } from "@/actions/utils/getChainAddressesRequired";
 import { transactionRequestsFromMorphoAction } from "@/actions/utils/morphoAction";
 import { tryCatch } from "@/common/utils/tryCatch";
@@ -9,7 +7,11 @@ import { APP_CONFIG } from "@/config";
 import type { SupportedChainId } from "@/config/types";
 import { Erc4626VaultProtocol } from "@/config/vault-protocol";
 import { type Erc4626WithdrawActionParameters, UserFacingError, type VaultAction } from "../../types";
-import { fetchErc4626WithdrawData, validateErc4626WithdrawParameters } from "./helpers";
+import {
+  fetchErc4626WithdrawData,
+  validateErc4626WithdrawParameters,
+  withdrawAndUnwrapTransactionRequests,
+} from "./helpers";
 
 export async function erc4626WithdrawViaMorphoSdkAction({
   client,
@@ -56,18 +58,13 @@ export async function erc4626WithdrawViaMorphoSdkAction({
   })();
   const transactionRequests = await transactionRequestsFromMorphoAction(output, "Withdraw from vault");
   const { wrappedNativeAssetAddress } = getChainAddressesRequired(client.chain.id);
-  if (isAddressEqual(data.underlyingAssetAddress, wrappedNativeAssetAddress) && unwrapNativeAssets) {
-    // Full redeems may accrue slightly before execution, leaving the difference as WETH dust.
-    const unwrapAmount = isFullWithdraw
-      ? MathLib.wMulDown(data.initialPosition.assets, MathLib.WAD - slippageTolerance)
-      : withdrawAmount;
-    transactionRequests.push({
-      name: "Unwrap native asset",
-      tx: () => ({
-        to: wrappedNativeAssetAddress,
-        data: encodeFunctionData({ abi: wrappedNativeAssetAbi, functionName: "withdraw", args: [unwrapAmount] }),
-      }),
-    });
+  const withdrawRequest = transactionRequests.at(-1);
+  if (withdrawRequest && isAddressEqual(data.underlyingAssetAddress, wrappedNativeAssetAddress) && unwrapNativeAssets) {
+    transactionRequests.splice(
+      -1,
+      1,
+      ...withdrawAndUnwrapTransactionRequests({ withdrawRequest, wrappedNativeAssetAddress, accountAddress }),
+    );
   }
   return {
     chainId: client.chain.id,

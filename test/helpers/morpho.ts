@@ -1,7 +1,7 @@
 import { getChainAddresses, type MarketId } from "@morpho-org/blue-sdk";
 import { blueAbi, fetchMarket, fetchPosition, metaMorphoAbi } from "@morpho-org/blue-sdk-viem";
 import type { AnvilTestClient } from "@morpho-org/test";
-import { type Address, erc20Abi, erc4626Abi, type Hex } from "viem";
+import { type Address, encodeAbiParameters, erc20Abi, erc4626Abi, type Hex, keccak256, numberToHex } from "viem";
 import { getBalance, readContract, writeContract } from "viem/actions";
 
 import { RANDOM_ADDRESS } from "./constants";
@@ -196,4 +196,48 @@ export async function getVaultPositionAccountingSnapshot(
   const positionAssets = await getMorphoVaultSharesToAssets(client, vaultAddress, positionShares);
 
   return { walletNativeAssetBalance, walletUnderlyingAssetBalance, positionShares, positionAssets };
+}
+
+// Slot of Morpho Blue's `market` mapping. Market slot 0 packs totalSupplyShares (high 128 bits) and totalSupplyAssets (low 128 bits).
+const BLUE_MARKET_MAPPING_SLOT = 3n;
+const UINT128_MASK = (1n << 128n) - 1n;
+
+/**
+ * Lowers the share price of a MetaMorpho 1.0 vault by writing a loss into the supply side of every market in its withdraw queue,
+ * as a bad-debt realization would. Each market keeps at least its borrowed assets so withdrawals stay possible.
+ */
+export async function realizeVaultLoss(client: AnvilTestClient, vaultAddress: Address, lossWad: bigint) {
+  const queueLength = await readContract(client, {
+    address: vaultAddress,
+    abi: metaMorphoAbi,
+    functionName: "withdrawQueueLength",
+  });
+
+  for (let i = 0n; i < queueLength; i++) {
+    const marketId = await readContract(client, {
+      address: vaultAddress,
+      abi: metaMorphoAbi,
+      functionName: "withdrawQueue",
+      args: [i],
+    });
+    const [, , totalBorrowAssets] = await readContract(client, {
+      address: morpho,
+      abi: blueAbi,
+      functionName: "market",
+      args: [marketId],
+    });
+    const slot = keccak256(
+      encodeAbiParameters([{ type: "bytes32" }, { type: "uint256" }], [marketId, BLUE_MARKET_MAPPING_SLOT]),
+    );
+    const packed = BigInt((await client.getStorageAt({ address: morpho, slot })) ?? "0x0");
+    const totalSupplyAssets = packed & UINT128_MASK;
+    const totalSupplyShares = packed >> 128n;
+    const reducedSupplyAssets = totalSupplyAssets - (totalSupplyAssets * lossWad) / 10n ** 18n;
+    const newSupplyAssets = reducedSupplyAssets > totalBorrowAssets ? reducedSupplyAssets : totalBorrowAssets;
+    await client.setStorageAt({
+      address: morpho,
+      index: slot,
+      value: numberToHex((totalSupplyShares << 128n) | newSupplyAssets, { size: 32 }),
+    });
+  }
 }

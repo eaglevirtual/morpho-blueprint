@@ -1,5 +1,4 @@
 import { encodeFunctionData, erc4626Abi, isAddressEqual, maxUint256 } from "viem";
-import { wrappedNativeAssetAbi } from "@/actions/abis/wrappedNativeAssetAbi";
 import {
   type Erc4626WithdrawActionParameters,
   type TransactionRequest,
@@ -8,7 +7,11 @@ import {
 } from "@/actions/types";
 import { getChainAddressesRequired } from "@/actions/utils/getChainAddressesRequired";
 import { tryCatch } from "@/common/utils/tryCatch";
-import { fetchErc4626WithdrawData, validateErc4626WithdrawParameters } from "./helpers";
+import {
+  fetchErc4626WithdrawData,
+  validateErc4626WithdrawParameters,
+  withdrawAndUnwrapTransactionRequests,
+} from "./helpers";
 
 /**
  * Action to withdraw directly from an ERC4626 vault.
@@ -53,51 +56,29 @@ export async function erc4626WithdrawActionDirect({
 
   const shouldUnwrap = isAddressEqual(underlyingAssetAddress, wrappedNativeAssetAddress) && unwrapNativeAssets;
 
-  const transactionRequests: TransactionRequest[] = [];
-
   // Withdraw from vault directly, doesn't need any approvals
-  if (isFullWithdraw) {
-    // Redeems all shares to ensure no dust is left
-    transactionRequests.push({
-      name: "Withdraw from vault",
-      tx: () => ({
-        to: vaultAddress,
-        data: encodeFunctionData({
-          abi: erc4626Abi,
-          functionName: "redeem",
-          args: [initialPosition.shares, accountAddress, accountAddress],
-        }),
-      }),
-    });
-  } else {
-    transactionRequests.push({
-      name: "Withdraw from vault",
-      tx: () => ({
-        to: vaultAddress,
-        data: encodeFunctionData({
-          abi: erc4626Abi,
-          functionName: "withdraw",
-          args: [withdrawAmount, accountAddress, accountAddress],
-        }),
-      }),
-    });
-  }
+  const withdrawRequest: TransactionRequest = {
+    name: "Withdraw from vault",
+    tx: () => ({
+      to: vaultAddress,
+      data: isFullWithdraw
+        ? // Redeems all shares to ensure no dust is left
+          encodeFunctionData({
+            abi: erc4626Abi,
+            functionName: "redeem",
+            args: [initialPosition.shares, accountAddress, accountAddress],
+          })
+        : encodeFunctionData({
+            abi: erc4626Abi,
+            functionName: "withdraw",
+            args: [withdrawAmount, accountAddress, accountAddress],
+          }),
+    }),
+  };
 
-  if (shouldUnwrap) {
-    // For full withdraws, this will leave any interest accrued between action build and execution as dust wrapped native assets within the wallet
-    // Note: wNative.withdraw uses msg.sender.transfer, which will revert if the caller is a contract without a payable fallback function
-    transactionRequests.push({
-      name: "Unwrap native asset",
-      tx: () => ({
-        to: wrappedNativeAssetAddress,
-        data: encodeFunctionData({
-          abi: wrappedNativeAssetAbi,
-          functionName: "withdraw",
-          args: [isFullWithdraw ? initialPosition.assets : withdrawAmount],
-        }),
-      }),
-    });
-  }
+  const transactionRequests: TransactionRequest[] = shouldUnwrap
+    ? withdrawAndUnwrapTransactionRequests({ withdrawRequest, wrappedNativeAssetAddress, accountAddress })
+    : [withdrawRequest];
 
   return {
     chainId: client.chain.id,

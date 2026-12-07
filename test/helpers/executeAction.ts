@@ -44,6 +44,7 @@ export async function executeAction(client: AnvilTestClient, action: Action): Pr
     if (receipt.status === "reverted") {
       throw Error("action-tx-reverted");
     }
+    step.onReceipt?.(receipt);
 
     logs = [...logs, ...receipt.logs];
   }

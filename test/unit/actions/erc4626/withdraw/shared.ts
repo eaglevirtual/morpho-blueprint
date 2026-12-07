@@ -8,6 +8,7 @@ import {
   type Log,
   maxUint256,
   parseEther,
+  parseEventLogs,
   parseUnits,
   zeroAddress,
 } from "viem";
@@ -18,7 +19,7 @@ import { RANDOM_ADDRESS } from "../../../../helpers/constants";
 import { expectZeroErc20Balances } from "../../../../helpers/erc20";
 import { executeAction } from "../../../../helpers/executeAction";
 import { expectOnlyAllowedApprovals } from "../../../../helpers/logs";
-import { createVaultPosition, getVaultPositionAccountingSnapshot } from "../../../../helpers/morpho";
+import { createVaultPosition, getVaultPositionAccountingSnapshot, realizeVaultLoss } from "../../../../helpers/morpho";
 
 export interface Erc4626WithdrawTestParameters {
   client: AnvilTestClient;
@@ -37,7 +38,6 @@ export interface Erc4626WithdrawTestParameters {
   withdrawActionFn: (params: Erc4626WithdrawActionParameters) => Promise<VaultAction>;
   expectedApprovalTargets: Address[];
   expectedZeroBalanceAddresses?: Address[];
-  fullRedeemSlippageTolerance?: bigint;
 }
 
 export async function runErc4626WithdrawTest({
@@ -51,7 +51,6 @@ export async function runErc4626WithdrawTest({
   withdrawActionFn,
   expectedApprovalTargets,
   expectedZeroBalanceAddresses,
-  fullRedeemSlippageTolerance = 0n,
 }: Erc4626WithdrawTestParameters): Promise<Log[]> {
   ////
   // Arrange
@@ -138,19 +137,25 @@ export async function runErc4626WithdrawTest({
   const { wNative: wrappedNativeAssetAddress } = getChainAddresses(client.chain.id);
   const expectUnwrappedNativeAssets = isAddressEqual(assetAddress, wrappedNativeAssetAddress!) && unwrapNativeAssets;
 
-  const expectedUnwrappedAssets = isFullWithdraw
-    ? MathLib.wMulDown(beforeBuildSnapshot.positionAssets, MathLib.WAD - fullRedeemSlippageTolerance)
-    : withdrawAmount;
-  const expectedWalletNativeBalance =
-    beforeExecutionSnapshot.walletNativeAssetBalance + (expectUnwrappedNativeAssets ? expectedUnwrappedAssets : 0n);
-
-  const expectedWalletUnderlyingBalance =
-    beforeExecutionSnapshot.walletUnderlyingAssetBalance + (expectUnwrappedNativeAssets ? 0n : expectedWithdrawnAssets);
-
-  expect(afterExecutionSnapshot.walletNativeAssetBalance).toBeGreaterThanOrEqual(expectedWalletNativeBalance - 1n);
-  expect(afterExecutionSnapshot.walletUnderlyingAssetBalance).toBeGreaterThanOrEqual(
-    expectedWalletUnderlyingBalance - 1n,
-  );
+  if (expectUnwrappedNativeAssets) {
+    // Gas is free in executeAction, so the native balance moves by exactly the unwrapped amount.
+    // The wallet must receive as native assets exactly what the vault paid out, and keep its wrapped balance untouched.
+    const withdrawnAssets = getWithdrawnAssets(logs, vaultAddress, testAccountAddress);
+    expect(withdrawnAssets).toBeGreaterThanOrEqual(expectedWithdrawnAssets - 1n);
+    expect(afterExecutionSnapshot.walletNativeAssetBalance).toEqual(
+      beforeExecutionSnapshot.walletNativeAssetBalance + withdrawnAssets,
+    );
+    expect(afterExecutionSnapshot.walletUnderlyingAssetBalance).toEqual(
+      beforeExecutionSnapshot.walletUnderlyingAssetBalance,
+    );
+  } else {
+    expect(afterExecutionSnapshot.walletNativeAssetBalance).toBeGreaterThanOrEqual(
+      beforeExecutionSnapshot.walletNativeAssetBalance - 1n,
+    );
+    expect(afterExecutionSnapshot.walletUnderlyingAssetBalance).toBeGreaterThanOrEqual(
+      beforeExecutionSnapshot.walletUnderlyingAssetBalance + expectedWithdrawnAssets - 1n,
+    );
+  }
 
   // Make sure no funds left in addresses which we expect zero (ex. bundler or adapters)
   if (expectedZeroBalanceAddresses) {
@@ -159,6 +164,19 @@ export async function runErc4626WithdrawTest({
   }
 
   return logs;
+}
+
+function getWithdrawnAssets(logs: Log[], vaultAddress: Address, ownerAddress: Address) {
+  return parseEventLogs({ abi: erc4626Abi, eventName: "Withdraw", logs })
+    .filter((log) => isAddressEqual(log.address, vaultAddress) && isAddressEqual(log.args.owner, ownerAddress))
+    .reduce((total, log) => total + log.args.assets, 0n);
+}
+
+const WETH_VAULT_V1_0 = "0x9a8bC3B04b7f3D87cfC09ba407dCED575f2d61D8"; // MEV Capital wETH, MetaMorpho 1.0: losses lower the share price
+
+// wNative.withdraw sends ETH with a 2300 gas stipend, which the anvil default account's code can't receive
+async function makeTestAccountEoa(client: AnvilTestClient) {
+  await client.setCode({ address: client.account.address, bytecode: "0x" });
 }
 
 // Shared test cases
@@ -408,6 +426,66 @@ export const successTestCases: Array<
         bytecode: "0x",
       });
     },
+  },
+  {
+    name: "Full withdraw in vault with underlying wrapped native - unwrap, interest accrues before execution",
+    initialState: {
+      vaultPositionBalance: parseEther("100"),
+    },
+    inputs: {
+      vaultAddress: WETH_VAULT_V1_0,
+      withdrawAmount: maxUint256,
+      unwrapNativeAssets: true,
+    },
+    beforeExecutionCb: async (client) => {
+      await makeTestAccountEoa(client);
+      await client.increaseTime({ seconds: 7 * 86_400 });
+      await client.mine({ blocks: 1 });
+    },
+  },
+  {
+    name: "Full withdraw in vault with underlying wrapped native - unwrap, share price drops before execution",
+    initialState: {
+      vaultPositionBalance: parseEther("100"),
+    },
+    inputs: {
+      vaultAddress: WETH_VAULT_V1_0,
+      withdrawAmount: maxUint256,
+      unwrapNativeAssets: true,
+    },
+    beforeExecutionCb: async (client) => {
+      await makeTestAccountEoa(client);
+      await realizeVaultLoss(client, WETH_VAULT_V1_0, parseEther("0.01"));
+    },
+  },
+  {
+    name: "Full withdraw in vault with underlying wrapped native - unwrap keeps existing wrapped balance, share price drops before execution",
+    initialState: {
+      vaultPositionBalance: parseEther("100"),
+      walletUnderlyingAssetBalance: parseEther("5"),
+    },
+    inputs: {
+      vaultAddress: WETH_VAULT_V1_0,
+      withdrawAmount: maxUint256,
+      unwrapNativeAssets: true,
+    },
+    beforeExecutionCb: async (client) => {
+      await makeTestAccountEoa(client);
+      await realizeVaultLoss(client, WETH_VAULT_V1_0, parseEther("0.01"));
+    },
+  },
+  {
+    name: "Partial withdraw in vault with underlying wrapped native - unwrap keeps existing wrapped balance",
+    initialState: {
+      vaultPositionBalance: parseEther("100"),
+      walletUnderlyingAssetBalance: parseEther("5"),
+    },
+    inputs: {
+      vaultAddress: WETH_VAULT_V1_0,
+      withdrawAmount: parseEther("50"),
+      unwrapNativeAssets: true,
+    },
+    beforeExecutionCb: makeTestAccountEoa,
   },
 ];
 

@@ -3,7 +3,6 @@ import { metaMorphoAbi } from "@morpho-org/blue-sdk-viem";
 import { maxUint256, parseEther, parseUnits } from "viem";
 import { beforeAll, describe, expect } from "vitest";
 import { erc4626WithdrawViaMorphoSdkAction } from "@/actions/erc4626/withdraw/erc4626WithdrawViaMorphoSdkAction";
-import { APP_CONFIG } from "@/config";
 import { test } from "../../../../config";
 import { extractApprovalEvents } from "../../../../helpers/logs";
 import { configureTestVaults, V2_WETH_VAULT } from "../../../../helpers/vaultFixtures";
@@ -22,7 +21,6 @@ describe("erc4626WithdrawViaMorphoSdkAction", () => {
         withdrawActionFn: erc4626WithdrawViaMorphoSdkAction,
         expectedApprovalTargets: [vaultBundlesV1],
         expectedZeroBalanceAddresses: [vaultBundlesV1],
-        fullRedeemSlippageTolerance: APP_CONFIG.actionParameters.bundler3Config.slippageToleranceWad,
       });
     });
   }
@@ -35,7 +33,6 @@ describe("erc4626WithdrawViaMorphoSdkAction", () => {
           client,
           ...testCase,
           withdrawActionFn: erc4626WithdrawViaMorphoSdkAction,
-          fullRedeemSlippageTolerance: APP_CONFIG.actionParameters.bundler3Config.slippageToleranceWad,
           expectedApprovalTargets: [vaultBundlesV1], // Only approves the vault bundler (using approval tx, not permit2)
           expectedZeroBalanceAddresses: [vaultBundlesV1], // Check bundler/adapter have no leftover funds
         });

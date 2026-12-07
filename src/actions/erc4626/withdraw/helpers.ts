@@ -1,6 +1,22 @@
-import { type Address, erc20Abi, erc4626Abi, isAddressEqual, maxUint256, zeroAddress } from "viem";
+import {
+  type Address,
+  encodeFunctionData,
+  erc20Abi,
+  erc4626Abi,
+  isAddressEqual,
+  type Log,
+  maxUint256,
+  parseEventLogs,
+  zeroAddress,
+} from "viem";
 import { multicall, readContract } from "viem/actions";
-import { type Erc4626WithdrawActionParameters, type Position, UserFacingError } from "@/actions/types";
+import { wrappedNativeAssetAbi } from "@/actions/abis/wrappedNativeAssetAbi";
+import {
+  type Erc4626WithdrawActionParameters,
+  type Position,
+  type TransactionRequest,
+  UserFacingError,
+} from "@/actions/types";
 
 export function validateErc4626WithdrawParameters({
   vaultAddress,
@@ -101,4 +117,68 @@ export async function fetchErc4626WithdrawData({
       assets: initialPositionAssets,
     } satisfies Position,
   };
+}
+
+/**
+ * Net amount of `tokenAddress` that `accountAddress` received in a transaction, from its Transfer logs.
+ */
+export function getNetTokenAmountReceived(logs: Log[], tokenAddress: Address, accountAddress: Address): bigint {
+  return parseEventLogs({ abi: erc20Abi, eventName: "Transfer", logs })
+    .filter((log) => isAddressEqual(log.address, tokenAddress))
+    .reduce((net, { args: { from, to, value } }) => {
+      if (isAddressEqual(to, accountAddress)) net += value;
+      if (isAddressEqual(from, accountAddress)) net -= value;
+      return net;
+    }, 0n);
+}
+
+/**
+ * Pairs the vault withdraw request with a request that unwraps exactly the wrapped native assets the withdraw paid to the account.
+ *
+ * The unwrap amount comes from the withdraw's own receipt, so a share price move between build and execution can't make it
+ * revert or leave dust, and wrapped native assets already in the wallet are never unwrapped.
+ * If that receipt is missing, isn't for the withdraw (sender or target differ), or shows nothing received, the unwrap request throws instead of guessing an amount,
+ * and the withdrawn assets stay wrapped in the wallet.
+ */
+export function withdrawAndUnwrapTransactionRequests({
+  withdrawRequest,
+  wrappedNativeAssetAddress,
+  accountAddress,
+}: {
+  withdrawRequest: TransactionRequest;
+  wrappedNativeAssetAddress: Address;
+  accountAddress: Address;
+}): [TransactionRequest, TransactionRequest] {
+  let receivedAmount: bigint | undefined;
+
+  return [
+    {
+      ...withdrawRequest,
+      onReceipt: (receipt) => {
+        // A wallet can replace the withdraw with a different transaction under the same nonce and report that one's receipt
+        const isWithdrawReceipt =
+          receipt.to !== null &&
+          isAddressEqual(receipt.to, withdrawRequest.tx().to) &&
+          isAddressEqual(receipt.from, accountAddress);
+        receivedAmount = isWithdrawReceipt
+          ? getNetTokenAmountReceived(receipt.logs, wrappedNativeAssetAddress, accountAddress)
+          : undefined;
+      },
+    },
+    {
+      name: "Unwrap native asset",
+      tx: () => {
+        if (receivedAmount === undefined || receivedAmount <= 0n) {
+          throw new UserFacingError(
+            "Couldn't read the withdrawn amount, so it stays in your wallet as the wrapped token. You can unwrap it from your wallet.",
+          );
+        }
+        // wNative.withdraw uses msg.sender.transfer, which will revert if the caller is a contract without a payable fallback function
+        return {
+          to: wrappedNativeAssetAddress,
+          data: encodeFunctionData({ abi: wrappedNativeAssetAbi, functionName: "withdraw", args: [receivedAmount] }),
+        };
+      },
+    },
+  ];
 }

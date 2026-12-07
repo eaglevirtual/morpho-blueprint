@@ -136,6 +136,7 @@ export function ActionFlowProvider({ flowCompletionCb, action, trackingPayload, 
           });
 
           if (receipt.status === "success") {
+            step.onReceipt?.(receipt);
             void trackEvent("tx-success", {
               accountAddress,
               hash,

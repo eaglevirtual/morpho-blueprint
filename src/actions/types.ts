@@ -1,4 +1,12 @@
-import type { Address, Chain, Client, Hex, Transport, TransactionRequest as ViemTransactionRequest } from "viem";
+import type {
+  Address,
+  Chain,
+  Client,
+  Hex,
+  TransactionReceipt,
+  Transport,
+  TransactionRequest as ViemTransactionRequest,
+} from "viem";
 
 export type SignatureRequirementFunction = (client: Client) => Promise<unknown>;
 
@@ -24,6 +32,8 @@ export interface TransactionRequest extends ActionMetadata {
     to: Address;
     data: Hex;
   };
+  // Called with the receipt once this transaction succeeds, before the next request's tx() is built
+  onReceipt?: (receipt: TransactionReceipt) => void;
 }
 
 export type Action = {
