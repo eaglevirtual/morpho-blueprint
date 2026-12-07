@@ -2,7 +2,7 @@
   "name": "morpho-whitelabel",
   "version": "0.1.0",
   "private": true,
-  "packageManager": "pnpm@10.34.9",
+  "packageManager": "pnpm@12.24.0+sha512.5f90f50a48aa40f01dc43bd3acb528922fd899d3b909015fdb23af73bb31c578f29ceb29be9a4d6f0146adb34206aac332796043cc5024b815ef76288cbac767",
   "engines": {
     "node": "26.x"
   },
@@ -83,41 +83,5 @@
     "typescript": "^5",
     "vite-tsconfig-paths": "^6.1.1",
     "vitest": "4.1.12"
-  },
-  "pnpm": {
-    "overrides": {
-      "react": "^19.0.0",
-      "react-dom": "^19.0.0",
-      "postcss@>=8 <8.5.23": "8.5.23",
-      "nanoid@>=3 <3.3.18": "3.3.18",
-      "js-yaml@>=4 <4.3.2": "4.3.2",
-      "immutable@>=5 <5.1.8": "5.1.8",
-      "@fastify/busboy@>=3 <3.2.2": "3.2.2",
-      "brace-expansion@>=5 <5.0.12": "5.0.12",
-      "fast-copy@>=3 <3.1.0": "3.1.0",
-      "browserslist@>=4 <4.28.7": "4.28.7",
-      "baseline-browser-mapping@>=2 <2.11.0": "2.11.0",
-      "browserslist@4.28.7>caniuse-lite": "1.0.30001806",
-      "browserslist@4.28.7>electron-to-chromium": "1.5.393",
-      "browserslist@4.28.7>node-releases": "2.0.51",
-      "@babel/core@>=7 <7.29.6": "7.29.6",
-      "@babel/core@7.29.6>@babel/generator": "7.29.6",
-      "inline-style-parser@>=0.2 <0.2.9": "0.2.9",
-      "axios@>=1 <1.20.0": "1.20.0",
-      "hono@>=4 <4.13.18": "4.13.18",
-      "vite@>=7 <7.3.7": "7.3.7",
-      "@ungap/structured-clone@>=1 <1.3.1": "1.3.1",
-      "follow-redirects@>=1 <1.16.2": "1.16.2",
-      "form-data@>=4 <4.0.6": "4.0.6",
-      "shell-quote@>=1 <1.11.0": "1.11.0",
-      "socket.io-parser@>=4 <4.2.7": "4.2.7",
-      "source-map-js@>=1 <1.2.2": "1.2.2",
-      "ws@>=8 <8.23.0": "8.23.0",
-      "ws@>=7 <7.5.14": "7.5.14",
-      "viem@>=2 <2.54.0": "2.54.0",
-      "zod@>=3 <4": "4.6.6",
-      "@wagmi/connectors@6.2.0>@walletconnect/ethereum-provider": "2.23.10",
-      "@walletconnect/universal-provider@2.23.7": "2.23.10"
-    }
   }
 }
