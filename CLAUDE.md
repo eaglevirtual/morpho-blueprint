@@ -19,7 +19,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **Package Manager:**
 - Uses pnpm (the version pinned in `packageManager` in package.json)
-- Dependencies include Morpho SDKs, Next.js 15, React 19, Radix UI, Tailwind CSS
+- Dependencies include Morpho SDKs, Next.js 16, React 19, Radix UI, Tailwind CSS
 - Uses Biome for linting and formatting
 
 ## Architecture
