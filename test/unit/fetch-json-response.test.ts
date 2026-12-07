@@ -39,4 +39,30 @@ describe("fetchJsonResponse failure logging", () => {
       expect.objectContaining({ url: "https://api.merkl.xyz/v4/opportunities" }),
     );
   });
+
+  it("redacts a credentialed RPC URL from every log line and the event", async () => {
+    const rpcUrl = "https://rpc.example.test/v2/aBcDeFgHiJkLmNoPqRsTuVwXyZ012345";
+    vi.stubEnv("MAINNET_RPC_URL_1", rpcUrl);
+    try {
+      await expect(fetchJsonResponse(rpcUrl, { retryOptionOverrides: { retries: 1, minTimeout: 0 } })).rejects.toThrow(
+        "Fetch failed",
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    const logged = [...vi.mocked(console.warn).mock.calls, ...vi.mocked(console.error).mock.calls].flat().map(String);
+    const reported = vi
+      .mocked(trackEvent)
+      .mock.calls.flat()
+      .map((arg) => JSON.stringify(arg));
+    expect(logged.length).toBeGreaterThan(1);
+    for (const text of [...logged, ...reported]) {
+      expect(text).not.toContain("aBcDeFgHiJkLmNoPqRsTuVwXyZ012345");
+    }
+    expect(trackEvent).toHaveBeenCalledWith(
+      "data-fetch-error",
+      expect.objectContaining({ url: "[redacted:MAINNET_RPC_URL_1]" }),
+    );
+  });
 });

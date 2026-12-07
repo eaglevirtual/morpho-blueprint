@@ -1,4 +1,5 @@
 import pRetry, { type Options } from "p-retry";
+import { redactSecrets } from "@/common/observability/redact";
 import { trackEvent } from "@/common/utils/trackEvent";
 
 // 8s default timeout (just sanity timeout)
@@ -14,7 +15,11 @@ export async function promiseWithRetry<T>(
     factor: 2, // Exponential backoff factor
     randomize: true, // Avoid thundering herd effect
     onFailedAttempt: (e) => {
-      console.warn(`pRetry attempt failed, trying again: attempt: ${e.attemptNumber}, message: ${e.message}`, e);
+      // Redacted: the message routinely carries the failing URL, and for the RPC proxy that URL
+      // embeds the provider API key. Platform stdout is an ingestion surface of its own.
+      console.warn(
+        redactSecrets(`pRetry attempt failed, trying again: attempt: ${e.attemptNumber}, message: ${e.message}`),
+      );
     },
   };
 
@@ -58,13 +63,16 @@ export async function fetchJsonResponse<T>(url: string | URL, options?: FetchJso
       ? await fetchJsonResponse() // Bypass retries
       : await promiseWithRetry(fetchJsonResponse, options?.retryOptionOverrides);
   } catch (e) {
+    // Redacted before it reaches stdout: for the RPC proxy this URL embeds the provider API key,
+    // and platform logs are themselves an ingestion surface (Vercel log drains).
     // A caller owning a fallback reports once itself, so its per-attempt failure is only a warning.
     const log = options?.suppressFailureEvent ? console.warn : console.error;
-    log(`Fetch failed for ${url} - ${e}`);
+    log(redactSecrets(`Fetch failed for ${url} - ${e}`));
     if (!options?.suppressFailureEvent) {
+      // The event sink (Vercel Analytics by default) stores the payload too.
       trackEvent("data-fetch-error", {
-        url: url.toString(),
-        error: `${e}`,
+        url: redactSecrets(url.toString()),
+        error: redactSecrets(`${e}`),
       });
     }
     throw new Error("Fetch failed");
