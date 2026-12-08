@@ -61,4 +61,95 @@ describe("getWalletIsSanctioned", () => {
     // in the wrong case is screened normally — not blocked as malformed.
     await expect(getWalletIsSanctioned(CLEAN_ADDRESS.toLowerCase())).resolves.toBe(false);
   });
+
+  test("fails closed when SANCTIONS_ORACLE_ADDRESS override is malformed", async () => {
+    vi.stubEnv("MAINNET_RPC_URL_1", UNREACHABLE_RPC_URL);
+    vi.stubEnv("SANCTIONS_ORACLE_ADDRESS", "not-an-address");
+
+    await expect(getWalletIsSanctioned(CLEAN_ADDRESS)).resolves.toBe(true);
+  });
+});
+
+describe("getWalletIsSanctioned (opt-in Eagle Virtual HTTP mode)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  test("returns true for SANCTIONED without sending an Authorization header when keyless", async () => {
+    vi.stubEnv("EAGLE_VIRTUAL_SANCTIONS_ENABLED", "true");
+    const fetchMock = vi.fn(async () =>
+      Response.json({ sanctions: { complete: true, status: "SANCTIONED", listed_by: ["ofac"] } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getWalletIsSanctioned(SANCTIONED_ADDRESS)).resolves.toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe(`https://eaglevirtual.com/v1/check/${SANCTIONED_ADDRESS}?only=sanctions`);
+    expect((init.headers as Record<string, string>).Authorization).toBeUndefined();
+  });
+
+  test("returns false for NONE and UNSANCTIONED and normalizes lowercase addresses", async () => {
+    vi.stubEnv("EAGLE_VIRTUAL_SANCTIONS_ENABLED", "true");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ sanctions: { complete: true, status: "NONE", listed_by: [] } }))
+      .mockResolvedValueOnce(Response.json({ sanctions: { complete: true, status: "UNSANCTIONED", listed_by: [] } }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getWalletIsSanctioned(CLEAN_ADDRESS.toLowerCase())).resolves.toBe(false);
+    await expect(getWalletIsSanctioned(CLEAN_ADDRESS)).resolves.toBe(false);
+    const [firstUrl] = fetchMock.mock.calls[0] as unknown as [string];
+    expect(firstUrl).toBe(`https://eaglevirtual.com/v1/check/${CLEAN_ADDRESS}?only=sanctions`);
+  });
+
+  test("sends Bearer header when EAGLE_VIRTUAL_API_KEY is set and honors EAGLE_VIRTUAL_API_URL", async () => {
+    vi.stubEnv("EAGLE_VIRTUAL_API_KEY", "  ev_test_key  ");
+    vi.stubEnv("EAGLE_VIRTUAL_API_URL", "https://sanctions.example///");
+    const fetchMock = vi.fn(async () => Response.json({ sanctions: { complete: true, status: "NONE" } }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getWalletIsSanctioned(CLEAN_ADDRESS)).resolves.toBe(false);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe(`https://sanctions.example/v1/check/${CLEAN_ADDRESS}?only=sanctions`);
+    expect((init.headers as Record<string, string>).Authorization).toBe("Bearer ev_test_key");
+  });
+
+  test("retries once on a transient 503 response", async () => {
+    vi.stubEnv("EAGLE_VIRTUAL_SANCTIONS_ENABLED", "true");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("unavailable", { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ sanctions: { complete: true, status: "NONE" } }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getWalletIsSanctioned(CLEAN_ADDRESS)).resolves.toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  test("fails closed on malformed address, non-200 HTTP, incomplete payload, and unknown status", async () => {
+    vi.stubEnv("EAGLE_VIRTUAL_SANCTIONS_ENABLED", "true");
+    const spy = vi.fn();
+    vi.stubGlobal("fetch", spy);
+    await expect(getWalletIsSanctioned("not-an-address")).resolves.toBe(true);
+    expect(spy).not.toHaveBeenCalled();
+
+    const fail401 = vi.fn(async () => new Response("unauthorized", { status: 401 }));
+    vi.stubGlobal("fetch", fail401);
+    await expect(getWalletIsSanctioned(CLEAN_ADDRESS)).resolves.toBe(true);
+    expect(fail401).toHaveBeenCalledTimes(1);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ sanctions: { complete: false, status: "NONE" } })),
+    );
+    await expect(getWalletIsSanctioned(CLEAN_ADDRESS)).resolves.toBe(true);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ sanctions: { complete: true, status: "UNKNOWN" } })),
+    );
+    await expect(getWalletIsSanctioned(CLEAN_ADDRESS)).resolves.toBe(true);
+  });
 });
